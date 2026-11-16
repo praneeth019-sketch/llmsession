@@ -81,6 +81,7 @@ def test_export(tmp_path):
     s.completion(GPT, MSG, mock_response="x")
     s.completion(GPT, MSG, mock_response="y")
     assert len(s.usage.to_jsonl().splitlines()) == 2
+    assert s.usage.to_jsonl().endswith("\n")
     s.save(tmp_path / "usage.json")
     data = json.loads((tmp_path / "usage.json").read_text())
     assert data["summary"]["calls"] == 2 and len(data["records"]) == 2
@@ -97,6 +98,39 @@ def test_stream_and_bad_retries_rejected():
         Session().completion(GPT, MSG, stream=True)
     with pytest.raises(ValueError):
         Session(num_retries=-1)
+
+
+def test_stream_in_defaults_is_rejected():
+    with pytest.raises(NotImplementedError):
+        Session(stream=True).completion(GPT, MSG, mock_response="x")
+
+
+def test_tag_reaches_threads_via_bind_context():
+    s = Session()
+    with s.tag("stage"):
+        t = threading.Thread(target=s.bind_context(s.completion), args=(GPT, MSG),
+                             kwargs={"mock_response": "x"})
+        t.start()
+        t.join()
+    assert s.usage.summary()["by_tag"]["stage"]["calls"] == 1
+
+
+def test_one_bound_wrapper_is_safe_across_concurrent_calls():
+    from concurrent.futures import ThreadPoolExecutor
+
+    s = Session()
+    with s.tag("t"):
+        f = s.bind_context(lambda _: s.completion(GPT, MSG, mock_response="x"))
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(f, range(8)))
+    assert s.usage.summary()["by_tag"]["t"]["calls"] == 8
+
+
+def test_all_unpriced_total_is_not_zero_dollars():
+    s = Session()
+    s.completion("openai/unknown-xyz", MSG, mock_response="x")
+    lines = s.usage.report().splitlines()
+    assert next(line for line in lines if line.startswith("TOTAL")).endswith("n/a")
 
 
 class _Flaky(BaseHTTPRequestHandler):

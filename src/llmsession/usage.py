@@ -119,7 +119,7 @@ class UsageTracker:
             table.add_column("Calls", justify="right", footer=str(s["calls"]))
             table.add_column("In tok", justify="right", footer=f"{s['input_tokens']:,}")
             table.add_column("Out tok", justify="right", footer=f"{s['output_tokens']:,}")
-            table.add_column("Cost", justify="right", footer=f"${s['total_cost']:.4f}")
+            table.add_column("Cost", justify="right", footer=_cost_cell(s))
             for name, b in buckets.items():
                 table.add_row(escape(name), str(b["calls"]), f"{b['input_tokens']:,}",
                               f"{b['output_tokens']:,}", _cost_cell(b))
@@ -138,8 +138,8 @@ class UsageTracker:
         return json.dumps(self.to_dict(), **kwargs)
 
     def to_jsonl(self) -> str:
-        """One JSON object per call, in call order (append to a log file)."""
-        return "\n".join(json.dumps(asdict(r)) for r in self.records)
+        """One JSON object per line, in call order; newline-terminated so it can be appended."""
+        return "".join(json.dumps(asdict(r)) + "\n" for r in self.records)
 
 
 def _text_table(label: str, buckets: dict[str, dict], s: dict) -> list[str]:
@@ -149,7 +149,7 @@ def _text_table(label: str, buckets: dict[str, dict], s: dict) -> list[str]:
         lines.append(f"{name:<{w}}{b['calls']:>6}{b['input_tokens']:>10,}"
                      f"{b['output_tokens']:>10,}{_cost_cell(b):>12}")
     lines.append(f"{'TOTAL':<{w}}{s['calls']:>6}{s['input_tokens']:>10,}"
-                 f"{s['output_tokens']:>10,}{'$' + format(s['total_cost'], '.4f'):>12}")
+                 f"{s['output_tokens']:>10,}{_cost_cell(s):>12}")
     return lines
 
 

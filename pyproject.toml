@@ -1,7 +1,7 @@
 [project]
 name = "llmsession"
 version = "0.1.0"
-description = "Add your description here"
+description = "Running usage and cost tracking over LiteLLM, across models, threads and stages"
 readme = "README.md"
 authors = [
     { name = "Praneeth Reddy", email = "347529213+praneeth019-sketch@users.noreply.github.com" }

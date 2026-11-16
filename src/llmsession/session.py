@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import functools
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -93,9 +94,25 @@ class Session:
         Path(path).write_text(self.usage.to_json(indent=2), encoding="utf-8")
 
     def _kwargs(self, params: dict[str, Any]) -> dict[str, Any]:
-        if params.get("stream"):
+        merged = {**self.defaults, **params}
+        if merged.get("stream"):
             raise NotImplementedError("llmsession does not track streamed calls yet")
-        return {**self.defaults, **params}
+        return merged
+
+    def bind_context(self, fn: Callable[..., Any]) -> Callable[..., Any]:
+        """Wrap `fn` so it runs in the current context, keeping the active `tag(...)`.
+
+        Threads and executors don't inherit context variables; use this when handing work
+        to them: `pool.submit(session.bind_context(work), ...)`.
+        """
+        ctx = contextvars.copy_context()
+
+        @functools.wraps(fn)
+        def wrapper(*a: Any, **kw: Any) -> Any:
+            # a Context can be entered once at a time, so give each call its own copy
+            return ctx.copy().run(fn, *a, **kw)
+
+        return wrapper
 
     def _record_failure(self, model: str, tag: str | None, start: float, exc: Exception) -> None:
         self.usage.add(CallRecord(
