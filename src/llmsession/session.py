@@ -47,7 +47,7 @@ class Session:
 
     @contextlib.contextmanager
     def tag(self, name: str) -> Iterator[None]:
-        """Label every call made inside the block (e.g. a workflow step) for the report."""
+        """Label every call made inside the block (e.g. a pipeline stage) in the report."""
         token = _current_tag.set(name)
         try:
             yield
@@ -89,7 +89,7 @@ class Session:
         return resp
 
     def save(self, path: str | Path) -> None:
-        """Write the summary and every record as JSON (e.g. next to a workflow run's history)."""
+        """Write the summary and every record as JSON (e.g. to keep next to a job's output)."""
         Path(path).write_text(self.usage.to_json(indent=2), encoding="utf-8")
 
     def _kwargs(self, params: dict[str, Any]) -> dict[str, Any]:

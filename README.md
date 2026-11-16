@@ -1,7 +1,7 @@
 # llmsession
 
 A thin layer over [LiteLLM](https://github.com/BerriAI/litellm) that keeps **one running total of
-usage and cost for a whole session**: across models, providers, threads and workflow steps.
+usage and cost for a whole session**: across models, providers, threads and named stages of your own code.
 
 LiteLLM does the heavy lifting (every provider, retries, fallbacks, prices). `llmsession` only
 records each call and reports on it. It adds no retry logic, price table or JSON validation of
