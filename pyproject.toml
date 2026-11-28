@@ -11,6 +11,7 @@ authors = [
 requires-python = ">=3.10"
 dependencies = [
     "litellm>=1.109.1",
+    "tenacity>=9.2.1",
 ]
 
 [project.optional-dependencies]

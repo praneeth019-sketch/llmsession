@@ -25,32 +25,52 @@ To work against a local checkout instead: `uv add --editable ./path/to/llmsessio
 ```python
 from llmsession import Session
 
-with Session(num_retries=3) as session:
+with Session() as session:
     with session.tag("summarize"):
-        r = session.completion("openai/gpt-4o-mini", [{"role": "user", "content": "Hi"}])
+        r = session.completion("claude-haiku-4-5", [{"role": "user", "content": "Hi"}],
+                               provider="anthropic", num_retries=3)
     print(r.choices[0].message.content)
 # on exit a usage table is printed (also on error; the error still propagates)
 ```
 
 `session.completion` / `await session.acompletion` take what `litellm.completion` takes and return
-LiteLLM's response unchanged. Set provider keys the way LiteLLM expects (e.g. `OPENAI_API_KEY`).
+LiteLLM's response unchanged. Set provider keys the way LiteLLM expects (e.g. `ANTHROPIC_API_KEY`).
 
 Example report (illustrative numbers):
 
 ```
 Model                        Calls    In tok   Out tok        Cost
-openai/gpt-4o-mini               3     4,210       890     $0.0012
-openai/my-local-model            1       300       120         n/a
+claude-haiku-4-5                 3     4,210       890     $0.0012
+google/gemma-3-27b-it:free       1       300       120         n/a
 TOTAL                            4     4,510     1,010    $0.0012+
 failed calls: 0, unpriced calls: 1 (total cost is a lower bound)
-to price a model: session.set_price("<model>", input_per_m, output_per_m)
+to price a model: session.set_price("<model>", input_per_m, output_per_m, provider="<provider>")
 ```
 
-## Configuring a session
+## Settings and providers
 
-`Session(num_retries=3, timeout=60.0, **defaults)`: `num_retries`, `timeout` and any extra
-keyword (`temperature=0, api_base=..., fallbacks=[...]`) are passed to every LiteLLM call. A
-keyword on an individual call overrides them.
+`Session()` takes no arguments: it only records. Everything else is a keyword on the call and
+goes to LiteLLM unchanged (`num_retries=3, timeout=60, temperature=0, api_base=..., api_key=...,
+fallbacks=[...]`). LiteLLM's own defaults apply when you omit them.
+
+**Every call must name its `provider`** (a required keyword), and `model` is the bare name that
+provider expects. Supported providers: `anthropic`, `openrouter`, `gemini`; anything else raises
+`ValueError` before the call is made. `provider` is sent to LiteLLM as `custom_llm_provider` and
+recorded as the call's provider. Don't also put a prefix on the model.
+
+```python
+with Session() as session:
+    # key from ANTHROPIC_API_KEY, or pass api_key=
+    session.completion("claude-haiku-4-5", messages, provider="anthropic")
+    # key from GEMINI_API_KEY
+    session.completion("gemini-2.5-flash", messages, provider="gemini")
+    # key from OPENROUTER_API_KEY; the model id is "vendor/model" (`nvidia/` is not a provider)
+    session.completion("nvidia/nemotron-3-ultra-550b-a55b:free", messages, provider="openrouter")
+```
+
+None of them needs `api_base`: LiteLLM knows each provider's URL (pass `api_base=` only to reach
+a proxy). For a model LiteLLM can't price, such as many free OpenRouter models:
+`session.set_price("nvidia/nemotron-3-ultra-550b-a55b:free", 0, 0, provider="openrouter")`.
 
 ## Reading the results
 
@@ -76,8 +96,8 @@ Label calls to see cost per step of your own code:
 
 ```python
 with session.tag("extract"):
-    session.completion(model, messages)          # tagged "extract"
-session.completion(model, messages, tag="rank")  # per-call tag wins over the block
+    session.completion(model, messages, provider=provider)          # tagged "extract"
+session.completion(model, messages, provider=provider, tag="rank")  # per-call tag wins
 ```
 
 Tags are context variables. asyncio tasks inherit them; **threads and executors do not**. Wrap
@@ -90,11 +110,11 @@ with session.tag("extract"):
 
 ## Notes and gotchas
 
-- **Retries** are LiteLLM's `num_retries`. A call that succeeds after retries is one record; one
+- **Retries** are LiteLLM's `num_retries`, passed per call. A call that succeeds after retries is one record; one
   that fails after them is one failed record (`cost=None`). Billing for the failed attempts is not
   visible, so cost can be under-counted on flaky providers.
-- **Unpriced models** (local or unknown) have cost `None`, shown as `n/a`, or a trailing `+` on
-  totals meaning "lower bound". Price one with `session.set_price(model, input_per_m, output_per_m)`.
+- **Unpriced models** (free or not in LiteLLM's price table) have cost `None`, shown as `n/a`, or a trailing `+` on
+  totals meaning "lower bound". Price one with `session.set_price(model, input_per_m, output_per_m, provider=...)`.
   This is **process-wide** (it calls `litellm.register_model`), not per session.
 - **The report always prints to stdout** when a `with Session()` block exits. There is no switch
   yet; call `session.usage.report()` yourself if you manage output.
@@ -103,7 +123,7 @@ with session.tag("extract"):
 - Each `Session` has its own totals and is safe to share across threads and asyncio tasks.
 - With `fallbacks=`, the record uses the model you asked for, not the one that answered.
 
-**Not supported yet:** streaming (raises `NotImplementedError`, also when set in `defaults`);
+**Not supported yet:** streaming (`stream=True` raises `NotImplementedError`);
 only chat completions are tracked (no embeddings, Responses API, images, audio, or
 `litellm.Router`); a budget guard; per-call retry counts.
 

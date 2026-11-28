@@ -15,6 +15,8 @@ import litellm
 
 from .usage import CallRecord, UsageTracker
 
+PROVIDERS = frozenset({"anthropic", "openrouter", "gemini"})
+
 log = logging.getLogger(__name__)
 _current_tag: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "llmsession_tag", default=None
@@ -22,19 +24,12 @@ _current_tag: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 
 
 class Session:
-    """Calls go through LiteLLM (retries, fallbacks, every provider); this class only records.
-
-    `num_retries`, `timeout` and any other keyword in `defaults` are passed to every
-    `litellm.completion` call unless that call overrides them.
+    """A ledger of LiteLLM calls. It holds no LiteLLM settings: retries, timeouts, endpoints and
+    keys are keywords on each `completion` call and go to LiteLLM unchanged.
     """
 
-    def __init__(self, num_retries: int = 3, timeout: float | None = 60.0,
-                 **defaults: Any) -> None:
-        if isinstance(num_retries, bool) or not isinstance(num_retries, int) or num_retries < 0:
-            raise ValueError(f"num_retries must be an int >= 0, got {num_retries!r}")
+    def __init__(self) -> None:
         self.usage = UsageTracker()
-        self.defaults: dict[str, Any] = {"num_retries": num_retries, "timeout": timeout,
-                                         **defaults}
 
     def __enter__(self) -> Session:  # noqa: PYI034
         return self
@@ -55,9 +50,10 @@ class Session:
         finally:
             _current_tag.reset(token)
 
-    def set_price(self, model: str, input_per_m: float, output_per_m: float) -> None:
+    def set_price(self, model: str, input_per_m: float, output_per_m: float, *,
+                  provider: str) -> None:
         """Price a model LiteLLM doesn't know (USD per million tokens). Process-wide."""
-        provider = litellm.get_llm_provider(model)[1] if "/" in model else "openai"
+        _check_provider(provider)
         litellm.register_model({model: {
             "input_cost_per_token": input_per_m / 1e6,
             "output_cost_per_token": output_per_m / 1e6,
@@ -65,39 +61,37 @@ class Session:
         }})
 
     def completion(self, model: str, messages: list[dict[str, Any]], *,
-                   tag: str | None = None, **params: Any) -> Any:
-        """`litellm.completion` plus recording. Returns LiteLLM's response; errors re-raise."""
-        kwargs = self._kwargs(params)
+                   provider: str, tag: str | None = None, **params: Any) -> Any:
+        """`litellm.completion` plus recording. Returns LiteLLM's response; errors re-raise.
+
+        `provider` (required; one of `PROVIDERS`) is sent to LiteLLM as
+        `custom_llm_provider`, so `model` is the bare name the provider expects.
+        """
+        kwargs = _kwargs(provider, params)
         start = time.perf_counter()
         try:
             resp = litellm.completion(model=model, messages=messages, **kwargs)
         except Exception as exc:
-            self._record_failure(model, tag, start, exc)
+            self._record_failure(model, provider, tag, start, exc)
             raise
-        self._record_success(model, tag, start, resp)
+        self._record_success(model, provider, tag, start, resp)
         return resp
 
     async def acompletion(self, model: str, messages: list[dict[str, Any]], *,
-                          tag: str | None = None, **params: Any) -> Any:
-        kwargs = self._kwargs(params)
+                          provider: str, tag: str | None = None, **params: Any) -> Any:
+        kwargs = _kwargs(provider, params)
         start = time.perf_counter()
         try:
             resp = await litellm.acompletion(model=model, messages=messages, **kwargs)
         except Exception as exc:
-            self._record_failure(model, tag, start, exc)
+            self._record_failure(model, provider, tag, start, exc)
             raise
-        self._record_success(model, tag, start, resp)
+        self._record_success(model, provider, tag, start, resp)
         return resp
 
     def save(self, path: str | Path) -> None:
         """Write the summary and every record as JSON (e.g. to keep next to a job's output)."""
         Path(path).write_text(self.usage.to_json(indent=2), encoding="utf-8")
-
-    def _kwargs(self, params: dict[str, Any]) -> dict[str, Any]:
-        merged = {**self.defaults, **params}
-        if merged.get("stream"):
-            raise NotImplementedError("llmsession does not track streamed calls yet")
-        return merged
 
     def bind_context(self, fn: Callable[..., Any]) -> Callable[..., Any]:
         """Wrap `fn` so it runs in the current context, keeping the active `tag(...)`.
@@ -114,22 +108,24 @@ class Session:
 
         return wrapper
 
-    def _record_failure(self, model: str, tag: str | None, start: float, exc: Exception) -> None:
+    def _record_failure(self, model: str, provider: str, tag: str | None, start: float,
+                        exc: Exception) -> None:
         self.usage.add(CallRecord(
-            model=model, provider=_provider(model), tag=tag or _current_tag.get(),
+            model=model, provider=provider, tag=tag or _current_tag.get(),
             input_tokens=None, output_tokens=None, cached_tokens=None, reasoning_tokens=None,
             cost=None, latency_s=time.perf_counter() - start, failed=True,
             error=type(exc).__name__,
         ))
 
-    def _record_success(self, model: str, tag: str | None, start: float, resp: Any) -> None:
+    def _record_success(self, model: str, provider: str, tag: str | None, start: float,
+                        resp: Any) -> None:
         latency = time.perf_counter() - start
         try:  # a bookkeeping bug must never lose a call that already succeeded
             usage = getattr(resp, "usage", None)
             ptd = getattr(usage, "prompt_tokens_details", None)
             ctd = getattr(usage, "completion_tokens_details", None)
             self.usage.add(CallRecord(
-                model=model, provider=_provider(model), tag=tag or _current_tag.get(),
+                model=model, provider=provider, tag=tag or _current_tag.get(),
                 input_tokens=getattr(usage, "prompt_tokens", None),
                 output_tokens=getattr(usage, "completion_tokens", None),
                 cached_tokens=getattr(ptd, "cached_tokens", None),
@@ -140,11 +136,16 @@ class Session:
             log.exception("could not record a %s call", model)
 
 
-def _provider(model: str) -> str | None:
-    try:
-        return litellm.get_llm_provider(model)[1]
-    except Exception:  # noqa: BLE001
-        return None
+def _check_provider(provider: str) -> None:
+    if provider not in PROVIDERS:
+        raise ValueError(f"unsupported provider {provider!r}; use one of {sorted(PROVIDERS)}")
+
+
+def _kwargs(provider: str, params: dict[str, Any]) -> dict[str, Any]:
+    _check_provider(provider)
+    if params.get("stream"):
+        raise NotImplementedError("llmsession does not track streamed calls yet")
+    return {**params, "custom_llm_provider": provider}
 
 
 def _cost_of(resp: Any) -> float | None:
